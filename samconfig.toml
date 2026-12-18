@@ -1,0 +1,24 @@
+version = 0.1
+
+[default.global.parameters]
+stack_name = "mav-sftp-sharepointsync"
+
+[default.build.parameters]
+cached = false
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+stack_name = "mav-sftp-sharepointsync"
+region = "us-west-2"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+# No resolve_s3: deploy via the existing artifacts bucket
+#   --s3-bucket rocket-sharepointsync-artifacts-970547369735 --s3-prefix mav-sftp-sharepointsync
+disable_rollback = false
+fail_on_empty_changeset = false
+tags = "Project=mav-sftp-sharepointsync"
+# Required at deploy time (not committed): TenantId ClientId SpDriveId SpFolderItemId.
+# TenantId/ClientId: copy from the rocket-sharepointsync function's TENANT_ID/CLIENT_ID.

@@ -1,0 +1,16 @@
+.aws-sam/
+samconfig.local.toml
+.venv/
+venv/
+*-venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.pem
+*.key
+*.pfx
+*.p12
+.env
+.env.*

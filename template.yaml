@@ -1,0 +1,349 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  mav-sftp-sharepointsync - replaces the rclone job Sync-SFTPtoSharePoint.ps1 (MAVSFTP:/ ->
+  MAV_Reporting/fromSFTP). Copies new files (recursive) from the AWS SFTP bucket to SharePoint via
+  Microsoft Graph and never overwrites. Same code as rocket-sharepointsync (src/sync), same Entra app
+  and certificate (/rocket-sharepointsync/entra-cert, managed by the rocket-sharepointsync-keygen
+  function). Schedule-only (EventBridge Scheduler -> Lambda).
+
+Parameters:
+  TenantId:
+    Type: String
+    Description: Entra tenant ID (same as rocket-sharepointsync).
+  ClientId:
+    Type: String
+    Description: Client ID of the existing app registration mav-rocket-ldf-sp-sync (same as rocket-sharepointsync).
+  SourceBucket:
+    Type: String
+    Default: mav-sftpfile-s3-1
+    Description: S3 bucket behind the AWS Transfer server that the rclone remote MAVSFTP logs in to.
+  SourcePrefix:
+    Type: String
+    Default: sftpfileuser1/
+    Description: >-
+      Home directory of Transfer user sftpfileuser1 (server s-310544df976641ce8) inside SourceBucket,
+      ending in "/". This is rclone's MAVSFTP:/. The Lambda reads S3 directly; no SFTP login is used.
+  ExcludePrefixes:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional comma-separated sub-prefixes (relative to SourcePrefix) to skip, e.g. "rocketsftpuser1/"
+      if a sub-folder should not be copied.
+  SpDriveId:
+    Type: String
+    Description: Graph drive ID of the document library that holds MAV_Reporting/fromSFTP.
+  SpFolderItemId:
+    Type: String
+    Description: Graph driveItem ID of the MAV_Reporting/fromSFTP folder.
+  CertParameterName:
+    Type: String
+    Default: /rocket-sharepointsync/entra-cert
+    Description: The shared Entra certificate parameter (created and rotated by rocket-sharepointsync-keygen).
+  MaxAgeHours:
+    Type: Number
+    Default: 48
+    MinValue: 1
+    Description: >-
+      Only objects modified within this many hours are considered (rclone used --max-age 1d). Older files
+      are never copied, so files Power Automate archives out of fromSFTP are not copied back.
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Optional. Subscribed to the alerts topic (the recipient must confirm).
+  SyncSchedule:
+    Type: String
+    Default: "rate(15 minutes)"
+    Description: EventBridge Scheduler expression (UTC).
+  StalenessHoursThreshold:
+    Type: Number
+    Default: 26
+    Description: Alarm when weekday-only hours since the last uploaded file exceed this value.
+  SyncEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Keep "false" until a dry run and a first live run look right. Disables the schedule and alarm actions.
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+  IsSyncEnabled: !Equals [!Ref SyncEnabled, "true"]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    Tags:
+      Project: mav-sftp-sharepointsync
+
+Resources:
+  # ---------------------------------------------------------------- Ledger
+  LedgerTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: mav-sftp-sharepointsync-ledger
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: s3Key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: s3Key
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Project
+          Value: mav-sftp-sharepointsync
+
+  # ---------------------------------------------------------------- Alerts
+  # Own topic: the rocket-sharepointsync-alerts policy only accepts alarms named rocket-sharepointsync-*.
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: mav-sftp-sharepointsync-alerts
+      Tags:
+        - Key: Project
+          Value: mav-sftp-sharepointsync
+
+  AlertsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref AlertsTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudWatchAlarmsPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:mav-sftp-sharepointsync-*
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # ---------------------------------------------------------------- Sync function
+  SyncLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/mav-sftp-sharepointsync
+      RetentionInDays: 30
+      Tags:
+        - Key: Project
+          Value: mav-sftp-sharepointsync
+
+  SyncFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: sync-least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${SyncLogGroup.Arn}:*"
+              - Sid: ReadSourceObjects
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:aws:s3:::${SourceBucket}/${SourcePrefix}*
+              - Sid: ListSourcePrefix
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:aws:s3:::${SourceBucket}
+                Condition:
+                  StringLike:
+                    s3:prefix: [!Ref SourcePrefix, !Sub "${SourcePrefix}*"]
+              - Sid: Ledger
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:BatchGetItem]
+                Resource: !GetAtt LedgerTable.Arn
+              - Sid: ReadSharedEntraCertParameter
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${CertParameterName}
+              - Sid: DecryptSharedEntraCertParameter
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+                    kms:EncryptionContext:PARAMETER_ARN: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${CertParameterName}
+      Tags:
+        - Key: Project
+          Value: mav-sftp-sharepointsync
+
+  SyncFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: SyncLogGroup
+    Properties:
+      FunctionName: mav-sftp-sharepointsync
+      Description: Copies new SFTP files (recursive, never overwrite) to SharePoint MAV_Reporting/fromSFTP on a schedule.
+      CodeUri: src/
+      Handler: sync.app.handler
+      MemorySize: 256
+      Timeout: 300
+      ReservedConcurrentExecutions: 1
+      Role: !GetAtt SyncFunctionRole.Arn
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 60
+      Environment:
+        Variables:
+          BUCKET: !Ref SourceBucket
+          SOURCE_PREFIX: !Ref SourcePrefix
+          EXCLUDE_PREFIXES: !Ref ExcludePrefixes
+          RECURSIVE: "true"
+          CONFLICT_BEHAVIOR: fail
+          MAX_AGE_HOURS: !Ref MaxAgeHours
+          METRIC_NAMESPACE: mav-sftp-sharepointsync
+          LEDGER_TABLE: !Ref LedgerTable
+          CERT_PARAM: !Ref CertParameterName
+          TENANT_ID: !Ref TenantId
+          CLIENT_ID: !Ref ClientId
+          SP_DRIVE_ID: !Ref SpDriveId
+          SP_FOLDER_ITEM_ID: !Ref SpFolderItemId
+          LEASE_SECONDS: "600"
+          MAX_ATTEMPTS: "5"
+          TIME_GUARD_SECONDS: "20"
+          INCREMENTAL_WINDOW_HOURS: "48"
+          CERT_EXPIRY_WARN_DAYS: "30"
+          LOG_LEVEL: INFO
+
+  # ---------------------------------------------------------------- Schedule
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/default
+      Policies:
+        - PolicyName: invoke-sync-function
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InvokeSyncFunction
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt SyncFunction.Arn
+      Tags:
+        - Key: Project
+          Value: mav-sftp-sharepointsync
+
+  SyncScheduleResource:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: mav-sftp-sharepointsync-sync
+      Description: Scheduled sync run. The next run is the retry.
+      State: !If [IsSyncEnabled, ENABLED, DISABLED]
+      GroupName: default
+      ScheduleExpression: !Ref SyncSchedule
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !GetAtt SyncFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: "{}"
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+          MaximumEventAgeInSeconds: 60
+
+  # ---------------------------------------------------------------- Alarms
+  SyncErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: mav-sftp-sharepointsync-errors
+      ActionsEnabled: !If [IsSyncEnabled, true, false]
+      AlarmDescription: Sync function invocation errors (file failures, collisions, systemic Graph/auth errors, cert expiry warnings).
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SyncFunction
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+      Tags:
+        - Key: Project
+          Value: mav-sftp-sharepointsync
+
+  SyncStaleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: mav-sftp-sharepointsync-stale
+      ActionsEnabled: !If [IsSyncEnabled, true, false]
+      AlarmDescription: >-
+        Weekday-only hours (UTC) since the last uploaded file exceed StalenessHoursThreshold. Missing
+        data counts as breaching: no metric for 6 hours means the scheduler or Lambda is not running.
+      Namespace: mav-sftp-sharepointsync
+      MetricName: SyncStalenessHours
+      Statistic: Maximum
+      Period: 21600
+      EvaluationPeriods: 1
+      Threshold: !Ref StalenessHoursThreshold
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+      Tags:
+        - Key: Project
+          Value: mav-sftp-sharepointsync
+
+Outputs:
+  SyncFunctionName:
+    Value: !Ref SyncFunction
+  SyncFunctionArn:
+    Value: !GetAtt SyncFunction.Arn
+  LedgerTableName:
+    Value: !Ref LedgerTable
+  AlertsTopicArn:
+    Value: !Ref AlertsTopic
+  SyncScheduleArn:
+    Value: !GetAtt SyncScheduleResource.Arn
