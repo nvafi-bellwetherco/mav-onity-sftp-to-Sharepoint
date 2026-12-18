@@ -1,7 +1,7 @@
 # mav-sftp-sharepointsync: replaces the rclone job `Sync-SFTPtoSharePoint.ps1`
 
 **Source:** `s3://mav-sftpfile-s3-1/sftpfileuser1/`, recursive. This is the home of the Transfer user `sftpfileuser1` on server `s-310544df976641ce8`, the rclone remote `MAVSFTP:/`. The Lambda reads S3 directly and uses no SFTP login.
-**Target:** `MAV_Reporting/fromSFTP` (rclone remote `Sharepoint-fromSFTP:`). The `SpDriveId` and `SpFolderItemId` parameters still need to be resolved.
+**Target:** MSRAssetVehicle → `Shared Documents/MAV_Reporting/fromSFTP` (rclone remote `Sharepoint-fromSFTP:`). This is the same site and library as Rocket, so the app already has write access. `SpDriveId` defaults to that library. `SpFolderItemId` still needs to be resolved.
 **Stack:** `template.yaml`, in us-west-2, account 970547369735.
 
 It uses the same code (`src/sync`), the same Entra app (`mav-rocket-ldf-sp-sync`) and the same certificate (`/rocket-sharepointsync/entra-cert`) as `rocket-sharepointsync`. Rotating the cert with `rocket-sharepointsync-keygen` covers both functions. This stack has no keygen of its own.
@@ -31,7 +31,7 @@ Differences from rclone:
 
 ## Deploy (approval-gated, same pattern as infra/deploy-log.md)
 
-1. Resolve the target IDs with the app's token: `GET /sites/mavfund.sharepoint.com:/sites/<site>` → `GET /sites/{id}/drives` → `GET /drives/{drive}/root:/MAV_Reporting/fromSFTP`. If the folder is on a site other than MSRAssetVehicle, a SharePoint admin must first grant the app `write` there (`Grant-PnPAzureADAppSitePermission`), because `Sites.Selected` covers only granted sites.
+1. Resolve `SpFolderItemId` with the app's token: `GET /drives/{SpDriveId}/root:/MAV_Reporting/fromSFTP` → `id`.
 2. `make build`, then package to `rocket-sharepointsync-artifacts-970547369735/mav-sftp-sharepointsync/`.
 3. Create a change set with `SyncEnabled=false`, `TenantId`/`ClientId` copied from `rocket-sharepointsync`, `SpDriveId`, `SpFolderItemId` and `AlertEmail`. Review it, then execute.
 4. Dry run `{"dry_run": true}` and compare it with `Sync-SFTPtoSharePoint.ps1 -DryRun`.

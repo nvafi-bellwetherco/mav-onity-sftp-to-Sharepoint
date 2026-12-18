@@ -20,5 +20,5 @@ confirm_changeset = true
 disable_rollback = false
 fail_on_empty_changeset = false
 tags = "Project=mav-sftp-sharepointsync"
-# Required at deploy time (not committed): TenantId ClientId SpDriveId SpFolderItemId.
+# Required at deploy time (not committed): TenantId ClientId SpFolderItemId.
 # TenantId/ClientId: copy from the rocket-sharepointsync function's TENANT_ID/CLIENT_ID.

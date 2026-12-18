@@ -1,4 +1,7 @@
-# mav-sftp-sharepointsync
+# mav-onity-sftp-to-Sharepoint
+
+SAM stack and Lambda name: `mav-sftp-sharepointsync`.
+
 
 Replaces the rclone job `Sync-SFTPtoSharePoint.ps1` (`MAVSFTP:/` → SharePoint `MAV_Reporting/fromSFTP`) with a scheduled Lambda.
 

@@ -32,10 +32,11 @@ Parameters:
       if a sub-folder should not be copied.
   SpDriveId:
     Type: String
-    Description: Graph drive ID of the document library that holds MAV_Reporting/fromSFTP.
+    Default: "b!nRZoCBP-kUqVCs9ogpQmsZJPabhUYRxBpzVSSYRtII512Xo-ugVoToMNTOkuoFTm"
+    Description: Graph drive ID of MSRAssetVehicle "Shared Documents" (same library as rocket-sharepointsync).
   SpFolderItemId:
     Type: String
-    Description: Graph driveItem ID of the MAV_Reporting/fromSFTP folder.
+    Description: Graph driveItem ID of Shared Documents/MAV_Reporting/fromSFTP (holds miscfiles/).
   CertParameterName:
     Type: String
     Default: /rocket-sharepointsync/entra-cert
