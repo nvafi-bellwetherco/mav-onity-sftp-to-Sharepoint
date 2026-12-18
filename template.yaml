@@ -50,7 +50,7 @@ Parameters:
       are never copied, so files Power Automate archives out of fromSFTP are not copied back.
   AlertEmail:
     Type: String
-    Default: ""
+    Default: awsalerts@mav.fund
     Description: Optional. Subscribed to the alerts topic (the recipient must confirm).
   SyncSchedule:
     Type: String

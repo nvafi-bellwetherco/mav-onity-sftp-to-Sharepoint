@@ -33,7 +33,7 @@ Differences from rclone:
 
 1. Resolve `SpFolderItemId` with the app's token: `GET /drives/{SpDriveId}/root:/MAV_Reporting/fromSFTP` → `id`.
 2. `make build`, then package to `rocket-sharepointsync-artifacts-970547369735/mav-sftp-sharepointsync/`.
-3. Create a change set with `SyncEnabled=false`, `TenantId`/`ClientId` copied from `rocket-sharepointsync`, `SpDriveId`, `SpFolderItemId` and `AlertEmail`. Review it, then execute.
+3. Create a change set with `SyncEnabled=false`, `TenantId`/`ClientId` copied from `rocket-sharepointsync`, `SpFolderItemId`. `AlertEmail` defaults to awsalerts@mav.fund. Review it, then execute.
 4. Dry run `{"dry_run": true}` and compare it with `Sync-SFTPtoSharePoint.ps1 -DryRun`.
 5. Stop the rclone scheduled task, run one live invoke, and check SharePoint.
 6. Update with `SyncEnabled=true` (enables the schedule and alarm actions) and confirm the SNS email.
