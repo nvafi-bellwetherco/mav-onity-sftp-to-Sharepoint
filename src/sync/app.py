@@ -33,6 +33,10 @@ def _resource() -> Any:
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     cfg = load_config()
+    if isinstance(event, dict) and event.get("action") == "resolve_folder":
+        # Manual, read-only: look up SP_FOLDER_ITEM_ID for a path in SP_DRIVE_ID.
+        path = str(event.get("path") or "")
+        return GraphClient(cfg, context.get_remaining_time_in_millis).resolve_folder(path)
     ledger = Ledger(cfg.ledger_table, cfg.lease_seconds, cfg.max_attempts, resource=_resource())
     graph = GraphClient(cfg, context.get_remaining_time_in_millis)
     summary, reasons = runner.run(cfg, event, context, s3=_s3(), ledger=ledger, graph=graph)

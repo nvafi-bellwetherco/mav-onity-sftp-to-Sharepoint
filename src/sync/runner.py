@@ -171,11 +171,21 @@ def _work(cfg: Config, summary: dict[str, Any], reasons: list[str], now: int, no
         summary["samples"] = [o["key"] for o in pending[:SAMPLE_LIMIT]]
         return False
 
+    started = 0
     for obj in pending:
         if remaining_ms() < cfg.time_guard_seconds * 1000:
             summary["stopped_by_time_guard"] = True
             log(logging.WARNING, "time_guard_stop")
             break
+        if started and cfg.min_throughput_mbps:
+            # Leave a large file for the next run (which starts with it, oldest first) rather than
+            # start an upload that the Lambda timeout would cut off.
+            need_ms = obj["size"] / (cfg.min_throughput_mbps * 1_000_000) * 1000
+            if remaining_ms() - cfg.time_guard_seconds * 1000 < need_ms:
+                summary["stopped_by_time_guard"] = True
+                log(logging.WARNING, "time_guard_stop_large_file", key=obj["key"], size=obj["size"])
+                break
+        started += 1
         if _process(cfg, obj, items.get(obj["key"]), summary, reasons, s3, ledger, graph, clock):
             return True
     return False

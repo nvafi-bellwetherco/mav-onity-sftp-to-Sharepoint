@@ -14,7 +14,7 @@ from sync.config import ConfigError, load_config
 from sync.filters import encode_path, find_collisions, ineligible_reason, sanitize_path
 from sync.graph import AlreadyExistsError, GraphClient, GraphError
 
-from conftest import put
+from conftest import FakeContext, put
 from test_runner import FakeGraph, go, ledger_item
 
 MODE = {"recursive": True, "conflict_behavior": "fail", "max_age_hours": 48}
@@ -206,3 +206,37 @@ def test_replace_mode_409_still_a_file_error(monkeypatch):
 def test_xlsb_size_growth_accepted(fail_client):
     responses.put(BASE + "r.xlsb:/content", json={"id": "i", "size": 900})
     assert fail_client.upload("r.xlsb", io.BytesIO(b"x" * 800), 800)["id"] == "i"
+
+
+# --- large files, folder lookup ---------------------------------------------------
+
+def test_large_file_left_for_next_run_unless_first(aws):
+    put(aws, "small.txt", b"x" * 10)
+    put(aws, "z_big.bin", b"x" * 3_000_000)          # 3 MB at 0.01 MB/s = 300 s
+    ctx = FakeContext(200_000)
+    g = FakeGraph()
+    s, reasons = go(aws, ctx, g, **MODE, min_throughput_mbps=0.01, time_guard_seconds=20)
+    assert [n for n, _ in g.uploads] == ["small.txt"] and s["stopped_by_time_guard"] and reasons == []
+    s, _ = go(aws, ctx, g, **MODE, min_throughput_mbps=0.01, time_guard_seconds=20)
+    assert [n for n, _ in g.uploads] == ["small.txt", "z_big.bin"]   # first in its run: always started
+
+
+@responses.activate
+def test_resolve_folder(fail_client):
+    root = "https://graph.microsoft.com/v1.0/drives/b!drive-id/root:/MAV_Reporting/fromSFTP"
+    responses.get(root, json={"id": "FID", "name": "fromSFTP", "webUrl": "u", "folder": {"childCount": 2}})
+    responses.get("https://graph.microsoft.com/v1.0/drives/b!drive-id/items/FID/children",
+                  json={"value": [{"name": "miscfiles", "folder": {}}, {"name": "a.txt"}]})
+    out = fail_client.resolve_folder("/MAV_Reporting/fromSFTP/")
+    assert out["id"] == "FID" and out["subfolders"] == ["miscfiles"]
+    assert all(c.request.method == "GET" for c in responses.calls)
+
+
+@responses.activate
+def test_resolve_folder_via_handler(aws, monkeypatch):
+    from sync import app
+    monkeypatch.setattr(auth, "get_token", lambda cfg, force_refresh=False: "tok")
+    root = "https://graph.microsoft.com/v1.0/drives/b!drive-id/root:/X"
+    responses.get(root, json={"id": "FID", "folder": {"childCount": 0}})
+    responses.get("https://graph.microsoft.com/v1.0/drives/b!drive-id/items/FID/children", json={"value": []})
+    assert app.handler({"action": "resolve_folder", "path": "X"}, FakeContext())["id"] == "FID"

@@ -20,7 +20,7 @@ CONNECT_TIMEOUT = 5
 READ_TIMEOUT_MAX = 60
 TIME_RESERVE_S = 10                    # always leave this much Lambda time
 SIMPLE_LIMIT = 4 * 1024 * 1024         # >= this uses an upload session
-CHUNK_SIZE = 10 * 327680               # must be a multiple of 320 KiB
+CHUNK_SIZE = 64 * 327680               # 20 MiB; must be a multiple of 320 KiB (max 60 MiB)
 MAX_ATTEMPTS = 4
 RETRY_STATUS = {429, 500, 502, 503, 504}
 MAX_DELAY = 60.0
@@ -148,6 +148,20 @@ class GraphClient:
         folder = quote(self.cfg.folder_item_id, safe="")
         # `name` may be a relative path ("sub/dir/file.txt"); Graph creates missing parent folders.
         return f"{GRAPH}/drives/{drive}/items/{folder}:/{encode_path(name)}:"
+
+    def resolve_folder(self, path: str) -> dict[str, Any]:
+        """Read-only: the driveItem for `path` (relative to the drive root) and its sub-folder names."""
+        drive = quote(self.cfg.drive_id, safe="!")
+        resp = self.request("GET", f"{GRAPH}/drives/{drive}/root:/{encode_path(path.strip('/'))}"
+                                   "?$select=id,name,webUrl,folder,parentReference", ok=(200,))
+        item = resp.json()
+        if "folder" not in item:
+            raise GraphError(f"{path} is not a folder")
+        kids = self.request("GET", f"{GRAPH}/drives/{drive}/items/{quote(item['id'], safe='')}/children"
+                                   "?$select=name,folder&$top=999", ok=(200,)).json().get("value", [])
+        return {"id": item["id"], "name": item.get("name"), "webUrl": item.get("webUrl"),
+                "childCount": item.get("folder", {}).get("childCount"),
+                "subfolders": sorted(k["name"] for k in kids if "folder" in k)}
 
     def upload(self, name: str, body: BinaryIO, size: int) -> dict[str, Any]:
         """Upload `size` bytes read from `body` as `name`; verify and return the driveItem.

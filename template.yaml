@@ -36,6 +36,7 @@ Parameters:
     Description: Graph drive ID of MSRAssetVehicle "Shared Documents" (same library as rocket-sharepointsync).
   SpFolderItemId:
     Type: String
+    Default: PENDING
     Description: Graph driveItem ID of Shared Documents/MAV_Reporting/fromSFTP (holds miscfiles/).
   CertParameterName:
     Type: String
@@ -214,8 +215,9 @@ Resources:
       Description: Copies new SFTP files (recursive, never overwrite) to SharePoint MAV_Reporting/fromSFTP on a schedule.
       CodeUri: src/
       Handler: sync.app.handler
-      MemorySize: 256
-      Timeout: 300
+      # 94 MB daily files, ~440 MB monthly zips, and occasional 1-1.7 GB document dumps.
+      MemorySize: 1024
+      Timeout: 900
       ReservedConcurrentExecutions: 1
       Role: !GetAtt SyncFunctionRole.Arn
       EventInvokeConfig:
@@ -236,9 +238,10 @@ Resources:
           CLIENT_ID: !Ref ClientId
           SP_DRIVE_ID: !Ref SpDriveId
           SP_FOLDER_ITEM_ID: !Ref SpFolderItemId
-          LEASE_SECONDS: "600"
+          LEASE_SECONDS: "1200"
           MAX_ATTEMPTS: "5"
-          TIME_GUARD_SECONDS: "20"
+          TIME_GUARD_SECONDS: "30"
+          MIN_THROUGHPUT_MBPS: "5"
           INCREMENTAL_WINDOW_HOURS: "48"
           CERT_EXPIRY_WARN_DAYS: "30"
           LOG_LEVEL: INFO

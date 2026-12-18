@@ -38,6 +38,7 @@ class Config:
     max_age_hours: int = 0                   # >0: only objects modified in this window are ever considered
     exclude_prefixes: tuple[str, ...] = ()   # relative to source_prefix
     metric_namespace: str = "rocket-sharepointsync"
+    min_throughput_mbps: float = 0.0         # >0: don't start a file that can't finish in the time left
 
 
 def _int(env: dict[str, str], name: str, default: int) -> int:
@@ -45,6 +46,16 @@ def _int(env: dict[str, str], name: str, default: int) -> int:
         value = int(env.get(name) or default)
     except ValueError as exc:
         raise ConfigError(f"{name} must be an integer") from exc
+    if value < 0:
+        raise ConfigError(f"{name} must not be negative")
+    return value
+
+
+def _float(env: dict[str, str], name: str, default: float) -> float:
+    try:
+        value = float(env.get(name) or default)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number") from exc
     if value < 0:
         raise ConfigError(f"{name} must not be negative")
     return value
@@ -82,6 +93,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         exclude_prefixes=tuple(p.strip().lstrip("/") for p in (env.get("EXCLUDE_PREFIXES") or "").split(",")
                                if p.strip().lstrip("/")),
         metric_namespace=env.get("METRIC_NAMESPACE") or "rocket-sharepointsync",
+        min_throughput_mbps=_float(env, "MIN_THROUGHPUT_MBPS", 0.0),
     )
     if cfg.max_attempts < 1:
         raise ConfigError("MAX_ATTEMPTS must be at least 1")

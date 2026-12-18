@@ -173,7 +173,8 @@ def test_name_is_encoded(client):
 
 
 @responses.activate
-def test_upload_session_large_file(client):
+def test_upload_session_large_file(client, monkeypatch):
+    monkeypatch.setattr(graph, "CHUNK_SIZE", 10 * 327680)
     size = 4 * 1024 * 1024 + 10 * 327680 + 5      # 3 chunks (10*320KiB each)
     data = b"z" * size
     up = "https://upload.example.sharepoint.com/sess?tempauth=abc"
@@ -195,7 +196,8 @@ def test_upload_session_large_file(client):
 
 
 @responses.activate
-def test_upload_session_size_verified(client):
+def test_upload_session_size_verified(client, monkeypatch):
+    monkeypatch.setattr(graph, "CHUNK_SIZE", 10 * 327680)
     size = graph.SIMPLE_LIMIT
     up = "https://upload.example.sharepoint.com/sess"
     responses.post(BASE + "/createUploadSession", json={"uploadUrl": up})
